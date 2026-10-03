@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 )
 
 // fakePrivate stands in for the framework's private-state type, which lives in
@@ -57,6 +58,28 @@ func TestEphemeralRecordAccumulatesInOrder(t *testing.T) {
 		}
 		if audit.Events[i].Sequence != i+1 {
 			t.Errorf("event %d has sequence %d, want %d", i, audit.Events[i].Sequence, i+1)
+		}
+	}
+}
+
+// The two produced attributes differ in one bit, and it is the bit a client is
+// held to: sensitive_value is sensitive by schema and value is not, so a
+// configuration that reads one or the other shows whether the client marked
+// what it opened.
+func TestEphemeralSchemaMarksOnlySensitiveValueSensitive(t *testing.T) {
+	var resp ephemeral.SchemaResponse
+	EphemeralResource{Name: "tfcoremock_ephemeral_secret"}.Schema(context.Background(), ephemeral.SchemaRequest{}, &resp)
+
+	for name, wantSensitive := range map[string]bool{"value": false, "sensitive_value": true} {
+		attr, ok := resp.Schema.Attributes[name]
+		if !ok {
+			t.Fatalf("the schema has no %q attribute", name)
+		}
+		if !attr.IsComputed() {
+			t.Errorf("%s is not computed; the provider produces it", name)
+		}
+		if attr.IsSensitive() != wantSensitive {
+			t.Errorf("%s sensitive = %v, want %v", name, attr.IsSensitive(), wantSensitive)
 		}
 	}
 }

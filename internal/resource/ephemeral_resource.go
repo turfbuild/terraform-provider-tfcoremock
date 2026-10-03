@@ -96,9 +96,10 @@ type ephemeralPrivate struct {
 }
 
 type ephemeralSecretModel struct {
-	Id           types.String `tfsdk:"id"`
-	Value        types.String `tfsdk:"value"`
-	RenewAfterMs types.Int64  `tfsdk:"renew_after_ms"`
+	Id             types.String `tfsdk:"id"`
+	Value          types.String `tfsdk:"value"`
+	SensitiveValue types.String `tfsdk:"sensitive_value"`
+	RenewAfterMs   types.Int64  `tfsdk:"renew_after_ms"`
 }
 
 func (e EphemeralResource) Metadata(ctx context.Context, request ephemeral.MetadataRequest, response *ephemeral.MetadataResponse) {
@@ -119,6 +120,20 @@ func (e EphemeralResource) Schema(ctx context.Context, request ephemeral.SchemaR
 				Computed:            true,
 				Description:         "The produced value. Derived from `id` so that a caller can predict it without it appearing in any configuration.",
 				MarkdownDescription: "The produced value. Derived from `id` so that a caller can predict it without it appearing in any configuration.",
+			},
+			// The same string under a sensitive attribute, and a second attribute
+			// rather than a flag on the first on purpose: `value` is what every
+			// existing configuration reads, and marking it would change what each
+			// of them proves. A client marks an opened value by its schema, and
+			// the mark outlives the ephemerality — it follows the value into a
+			// write-only attribute, whose sensitivity the client then records —
+			// so a sensitive ephemeral attribute is the only way to see whether a
+			// client applied the schema to what it opened.
+			"sensitive_value": ephemeral_schema.StringAttribute{
+				Computed:            true,
+				Sensitive:           true,
+				Description:         "The produced value again, as a sensitive attribute: what `value` holds, marked sensitive by the schema.",
+				MarkdownDescription: "The produced value again, as a sensitive attribute: what `value` holds, marked sensitive by the schema.",
 			},
 			"renew_after_ms": ephemeral_schema.Int64Attribute{
 				Optional:            true,
@@ -153,6 +168,7 @@ func (e EphemeralResource) Open(ctx context.Context, request ephemeral.OpenReque
 	}
 
 	config.Value = types.StringValue(EphemeralSecretPrefix + id)
+	config.SensitiveValue = config.Value
 	response.Diagnostics.Append(response.Result.Set(ctx, &config)...)
 	if response.Diagnostics.HasError() {
 		return
