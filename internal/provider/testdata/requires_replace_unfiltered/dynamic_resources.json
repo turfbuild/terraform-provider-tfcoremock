@@ -1,0 +1,15 @@
+{
+  "tfcoremock_force_new": {
+    "attributes": {
+      "name": {
+        "required": true,
+        "type": "string"
+      },
+      "image": {
+        "optional": true,
+        "type": "string",
+        "replace": true
+      }
+    }
+  }
+}

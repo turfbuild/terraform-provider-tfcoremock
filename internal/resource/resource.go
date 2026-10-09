@@ -83,6 +83,16 @@ type Resource struct {
 	// request, so without the assertion even a client that dropped the blob
 	// entirely would look correct. See assertPrivateMarker.
 	StrictPrivateState bool
+
+	// RequiresReplaceUnfiltered makes every plan name the resource's replace
+	// paths, a create's included and whether or not their values changed, and
+	// leave the filtering to the client — what a terraform-plugin-sdk provider
+	// sends for a create (each ForceNew attribute in its diff, with no prior to
+	// compare against) and kubernetes_manifest for every plan. The stock
+	// RequiresReplace modifier does the filtering itself, so without this a
+	// client that keeps a path it should drop is invisible from the outside.
+	// See unfilteredReplacePaths.
+	RequiresReplaceUnfiltered bool
 }
 
 func (r Resource) Metadata(ctx context.Context, request resource.MetadataRequest, response *resource.MetadataResponse) {
@@ -512,6 +522,27 @@ func (r Resource) writeOnlyReplacePaths(ctx context.Context, config tfsdk.Config
 	return out
 }
 
+// unfilteredReplacePaths is what requires_replace_unfiltered names on every
+// plan: id, and each top-level attribute marked replace, in name order. A
+// write-only attribute is left out — a client keeps a write-only path whatever
+// the values say, since they are null on both sides by definition, so naming
+// one on every plan would replace on every plan. writeOnlyReplacePaths names
+// it only when the remote value changed.
+func (r Resource) unfilteredReplacePaths() []path.Path {
+	names := []string{"id"}
+	for name, attribute := range r.InternalSchema.Attributes {
+		if name != "id" && attribute.Replace && !attribute.WriteOnly {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	out := make([]path.Path, 0, len(names))
+	for _, name := range names {
+		out = append(out, path.Root(name))
+	}
+	return out
+}
+
 func (r Resource) Delete(ctx context.Context, request resource.DeleteRequest, response *resource.DeleteResponse) {
 	resource := &data.Resource{}
 	response.Diagnostics.Append(request.State.Get(ctx, &resource)...)
@@ -778,6 +809,12 @@ func (r Resource) ModifyPlan(ctx context.Context, request resource.ModifyPlanReq
 				}
 			}
 		}
+	}
+
+	// Before the unknown-id return below, which every create without a
+	// configured id takes: a create is the plan this arm exists for.
+	if r.RequiresReplaceUnfiltered && !request.Plan.Raw.IsNull() {
+		response.RequiresReplace = append(response.RequiresReplace, r.unfilteredReplacePaths()...)
 	}
 
 	res := &data.Resource{}

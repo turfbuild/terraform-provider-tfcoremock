@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
@@ -255,6 +256,49 @@ func TestAccDynamicResourceWithRequiresReplace(t *testing.T) {
 			},
 			{
 				Config: LoadFile(t, "testdata/dynamic/delete/main.tf"),
+			},
+		},
+	})
+}
+
+// TestAccRequiresReplaceUnfiltered drives requires_replace_unfiltered through
+// a real core: the paths a create names are dropped (there is no prior to
+// replace), the unchanged ones an update names are filtered (it stays in
+// place), and only a changed one forces the replace.
+func TestAccRequiresReplaceUnfiltered(t *testing.T) {
+	t.Cleanup(CleanupTestingDirectories(t))
+
+	var originalId string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: ProviderFactories(LoadFile(t, "testdata/requires_replace_unfiltered/dynamic_resources.json")),
+		Steps: []resource.TestStep{
+			{
+				Config: LoadFile(t, "testdata/requires_replace_unfiltered/create/main.tf"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("tfcoremock_force_new.test", plancheck.ResourceActionCreate),
+					},
+				},
+				Check: SaveResourceId("tfcoremock_force_new.test", &originalId),
+			},
+			{
+				Config: LoadFile(t, "testdata/requires_replace_unfiltered/update/main.tf"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("tfcoremock_force_new.test", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.TestCheckResourceAttrPtr("tfcoremock_force_new.test", "id", &originalId),
+			},
+			{
+				Config: LoadFile(t, "testdata/requires_replace_unfiltered/replace/main.tf"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("tfcoremock_force_new.test", plancheck.ResourceActionReplace),
+					},
+				},
+				Check: CheckResourceIdChanged("tfcoremock_force_new.test", &originalId),
 			},
 		},
 	})

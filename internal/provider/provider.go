@@ -139,6 +139,8 @@ type tfcoremockProvider struct {
 
 	strictPrivateState bool
 
+	requiresReplaceUnfiltered bool
+
 	// identitySchemaVersion is read from the environment at construction; see
 	// identitySchemaVersionEnvVarName.
 	identitySchemaVersion int64
@@ -192,6 +194,15 @@ type providerData struct {
 	// pre-populates each response's private state from the request, so even a
 	// client that dropped the blob entirely would look correct.
 	StrictPrivateState types.Bool `tfsdk:"strict_private_state"`
+
+	// RequiresReplaceUnfiltered makes resources name their replace paths (id,
+	// and every attribute marked replace) on every plan — a create's included,
+	// changed or not — and leave the client to filter them, which is what
+	// terraform-plugin-sdk providers do for a create and kubernetes_manifest for
+	// every plan. Without it this provider takes the framework's route: the
+	// stock modifier names a path only when its value changed on an existing
+	// object, so a client that keeps a path it should drop shows nothing.
+	RequiresReplaceUnfiltered types.Bool `tfsdk:"requires_replace_unfiltered"`
 
 	// DeferOnUnknownConfig makes this provider ACCEPT a configuration carrying
 	// unknown values and then defer every resource served by it, with reason
@@ -342,6 +353,7 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	m.deferChanges = deferChanges
 	m.strictIdentity = data.StrictIdentity.ValueBool()
 	m.strictPrivateState = data.StrictPrivateState.ValueBool()
+	m.requiresReplaceUnfiltered = data.RequiresReplaceUnfiltered.ValueBool()
 
 	// The 'cluster' nested block is inert except as an observation channel:
 	// when a known host is supplied with fail = true, fail Configure with a
@@ -427,6 +439,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 
 				StrictPrivateState: m.strictPrivateState,
 
+				RequiresReplaceUnfiltered: m.requiresReplaceUnfiltered,
+
 				IdentitySchemaVersion: m.identitySchemaVersion,
 			}
 		},
@@ -448,6 +462,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 
 				StrictPrivateState: m.strictPrivateState,
 
+				RequiresReplaceUnfiltered: m.requiresReplaceUnfiltered,
+
 				IdentitySchemaVersion: m.identitySchemaVersion,
 			}
 		},
@@ -468,6 +484,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 				StrictIdentity: m.strictIdentity,
 
 				StrictPrivateState: m.strictPrivateState,
+
+				RequiresReplaceUnfiltered: m.requiresReplaceUnfiltered,
 
 				IdentitySchemaVersion: m.identitySchemaVersion,
 			}
@@ -511,6 +529,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 				StrictIdentity: m.strictIdentity,
 
 				StrictPrivateState: m.strictPrivateState,
+
+				RequiresReplaceUnfiltered: m.requiresReplaceUnfiltered,
 
 				IdentitySchemaVersion: m.identitySchemaVersion,
 			}
@@ -830,6 +850,11 @@ func (m *tfcoremockProvider) Schema(ctx context.Context, request provider.Schema
 				Optional:            true,
 				Description:         "If set to true, resources record a private-state marker on create and import, and assert that every later plan, read, update, and delete hands that marker back: absent when planning a create, and matching the recorded id otherwise. Defaults to `false`.",
 				MarkdownDescription: "If set to true, resources record a private-state marker on create and import, and assert that every later plan, read, update, and delete hands that marker back: absent when planning a create, and matching the recorded id otherwise. Defaults to `false`.",
+			},
+			"requires_replace_unfiltered": provider_schema.BoolAttribute{
+				Optional:            true,
+				Description:         "If set to true, every plan names the resource's replace paths (id, and each non-write-only attribute marked replace) as requiring replacement, a create's included and whether or not the values changed, leaving the client to filter them the way terraform-plugin-sdk providers do for a create and kubernetes_manifest for every plan. Defaults to `false`.",
+				MarkdownDescription: "If set to true, every plan names the resource's replace paths (`id`, and each non-write-only attribute marked `replace`) as requiring replacement, a create's included and whether or not the values changed, leaving the client to filter them the way terraform-plugin-sdk providers do for a create and `kubernetes_manifest` for every plan. Defaults to `false`.",
 			},
 		},
 		Blocks: map[string]provider_schema.Block{
