@@ -114,6 +114,8 @@ type tfcoremockProvider struct {
 	deferRead    []string
 	failOnOpen   []string
 	deferChanges []string
+	deferRefresh []string
+	deferImport  []string
 
 	// deferUntilReloadDirectory is where defer_changes marks are recorded when
 	// defer_until_reload is set; empty when the injection defers every call.
@@ -171,6 +173,14 @@ type providerData struct {
 	DeferOnRead types.List `tfsdk:"defer_on_read"`
 
 	DeferChanges types.List `tfsdk:"defer_changes"`
+
+	// DeferOnRefresh lists managed resource ids whose ReadResource is
+	// deferred, with no state beside the deferral; DeferOnImport lists ids
+	// whose ImportResourceState is deferred, with the import's stub state
+	// beside it. For exercising what a client does with a refresh or an
+	// import the provider will not answer yet: neither state is a result.
+	DeferOnRefresh types.List `tfsdk:"defer_on_refresh"`
+	DeferOnImport  types.List `tfsdk:"defer_on_import"`
 
 	// DeferUntilReload makes a defer_changes injection clear on a PLUGIN
 	// RESTART instead of never: the id keeps deferring while this process
@@ -329,6 +339,8 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	deferRead, deferReadDiags := parseStringList(ctx, data.DeferOnRead, "defer_on_read")
 	failOnOpen, failOnOpenDiags := parseStringList(ctx, data.FailOnOpen, "fail_on_open")
 	deferChanges, deferChangesDiags := parseStringList(ctx, data.DeferChanges, "defer_changes")
+	deferRefresh, deferRefreshDiags := parseStringList(ctx, data.DeferOnRefresh, "defer_on_refresh")
+	deferImport, deferImportDiags := parseStringList(ctx, data.DeferOnImport, "defer_on_import")
 
 	response.Diagnostics.Append(failOnDeleteDiags...)
 	response.Diagnostics.Append(failOnCreateDiags...)
@@ -340,6 +352,8 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	response.Diagnostics.Append(deferReadDiags...)
 	response.Diagnostics.Append(failOnOpenDiags...)
 	response.Diagnostics.Append(deferChangesDiags...)
+	response.Diagnostics.Append(deferRefreshDiags...)
+	response.Diagnostics.Append(deferImportDiags...)
 
 	m.failOnDelete = failOnDelete
 	m.failOnCreate = failOnCreate
@@ -351,6 +365,8 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	m.deferRead = deferRead
 	m.failOnOpen = failOnOpen
 	m.deferChanges = deferChanges
+	m.deferRefresh = deferRefresh
+	m.deferImport = deferImport
 	m.strictIdentity = data.StrictIdentity.ValueBool()
 	m.strictPrivateState = data.StrictPrivateState.ValueBool()
 	m.requiresReplaceUnfiltered = data.RequiresReplaceUnfiltered.ValueBool()
@@ -432,6 +448,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 				FailOnUpdate:   m.failOnUpdate,
 				FailOnceDir:    m.failOnceDirectory,
 				DeferChanges:   m.deferChanges,
+				DeferOnRefresh: m.deferRefresh,
+				DeferOnImport:  m.deferImport,
 
 				DeferUntilReloadDir: m.deferUntilReloadDirectory,
 
@@ -455,6 +473,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 				FailOnUpdate:   m.failOnUpdate,
 				FailOnceDir:    m.failOnceDirectory,
 				DeferChanges:   m.deferChanges,
+				DeferOnRefresh: m.deferRefresh,
+				DeferOnImport:  m.deferImport,
 
 				DeferUntilReloadDir: m.deferUntilReloadDirectory,
 
@@ -478,6 +498,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 				FailOnUpdate:   m.failOnUpdate,
 				FailOnceDir:    m.failOnceDirectory,
 				DeferChanges:   m.deferChanges,
+				DeferOnRefresh: m.deferRefresh,
+				DeferOnImport:  m.deferImport,
 
 				DeferUntilReloadDir: m.deferUntilReloadDirectory,
 
@@ -523,6 +545,8 @@ func (m *tfcoremockProvider) Resources(ctx context.Context) []func() tfresource.
 				FailOnUpdate:   m.failOnUpdate,
 				FailOnceDir:    m.failOnceDirectory,
 				DeferChanges:   m.deferChanges,
+				DeferOnRefresh: m.deferRefresh,
+				DeferOnImport:  m.deferImport,
 
 				DeferUntilReloadDir: m.deferUntilReloadDirectory,
 
@@ -831,10 +855,22 @@ func (m *tfcoremockProvider) Schema(ctx context.Context, request provider.Schema
 				Description:         "If set, any resources with an ID in this list will have any changes deferred during the plan phase.",
 				MarkdownDescription: "If set, any resources with an ID in this list will have any changes deferred during the plan phase.",
 			},
+			"defer_on_refresh": provider_schema.ListAttribute{
+				ElementType:         types.StringType,
+				Optional:            true,
+				Description:         "If set, any managed resource with an ID in this list has its read deferred with reason PROVIDER_CONFIG_UNKNOWN and no state beside the deferral, when the client allows deferrals, and fails to read when it does not. Honours defer_until_reload.",
+				MarkdownDescription: "If set, any managed resource with an ID in this list has its read deferred with reason `PROVIDER_CONFIG_UNKNOWN` and no state beside the deferral, when the client allows deferrals, and fails to read when it does not. Honours `defer_until_reload`.",
+			},
+			"defer_on_import": provider_schema.ListAttribute{
+				ElementType:         types.StringType,
+				Optional:            true,
+				Description:         "If set, any managed resource with an ID in this list has its import deferred with reason PROVIDER_CONFIG_UNKNOWN, the import's stub state beside the deferral, when the client allows deferrals, and fails to import when it does not. Honours defer_until_reload.",
+				MarkdownDescription: "If set, any managed resource with an ID in this list has its import deferred with reason `PROVIDER_CONFIG_UNKNOWN`, the import's stub state beside the deferral, when the client allows deferrals, and fails to import when it does not. Honours `defer_until_reload`.",
+			},
 			"defer_until_reload": provider_schema.BoolAttribute{
 				Optional:            true,
-				Description:         "If set to true, a defer_changes or defer_on_read id stops deferring once the plugin PROCESS is restarted, rather than deferring forever. Models a provider whose view of the remote system is cached outside the scope Configure rebuilds — re-sending an identical configuration changes nothing, and only a fresh process looks again. Requires a persistent store. Defaults to `false`.",
-				MarkdownDescription: "If set to true, a `defer_changes` or `defer_on_read` id stops deferring once the plugin PROCESS is restarted, rather than deferring forever. Models a provider whose view of the remote system is cached outside the scope `Configure` rebuilds — re-sending an identical configuration changes nothing, and only a fresh process looks again. Requires a persistent store. Defaults to `false`.",
+				Description:         "If set to true, a defer_changes, defer_on_read, defer_on_refresh or defer_on_import id stops deferring once the plugin PROCESS is restarted, rather than deferring forever. Models a provider whose view of the remote system is cached outside the scope Configure rebuilds — re-sending an identical configuration changes nothing, and only a fresh process looks again. Requires a persistent store. Defaults to `false`.",
+				MarkdownDescription: "If set to true, a `defer_changes`, `defer_on_read`, `defer_on_refresh` or `defer_on_import` id stops deferring once the plugin PROCESS is restarted, rather than deferring forever. Models a provider whose view of the remote system is cached outside the scope `Configure` rebuilds — re-sending an identical configuration changes nothing, and only a fresh process looks again. Requires a persistent store. Defaults to `false`.",
 			},
 			"defer_on_unknown_config": provider_schema.BoolAttribute{
 				Optional:            true,

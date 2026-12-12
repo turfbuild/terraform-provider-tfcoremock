@@ -51,6 +51,15 @@ type Resource struct {
 	FailOnUpdate []string
 	DeferChanges []string
 
+	// DeferOnRefresh lists ids whose Read answers a deferral and no state:
+	// the provider would not read yet, and what a client must not do is take
+	// the absent state for an object that is gone. DeferOnImport lists ids
+	// whose ImportState answers a deferral beside the import's stub state,
+	// which a client must not take for an import that happened. Both honour
+	// DeferUntilReloadDir, under marks of their own.
+	DeferOnRefresh []string
+	DeferOnImport  []string
+
 	// FailOnceDir, when set, makes each FailOn* injection one-shot per
 	// operation and resource ID: the first triggered call records a strike
 	// file here and fails, and later calls for the same operation and ID
@@ -259,6 +268,23 @@ func (r Resource) Read(ctx context.Context, request resource.ReadRequest, respon
 		return
 	}
 
+	// The deferral a provider gives a read it cannot make yet. No state rides
+	// along: the object is neither read nor gone, and the identity is the one
+	// the request carried, since the framework refuses a read that answers
+	// none. The capability is checked here because the framework checks it
+	// only at Configure.
+	if deferralFires(r.DeferOnRefresh, r.DeferUntilReloadDir, "refresh", resource.GetId()) {
+		if !request.ClientCapabilities.DeferralAllowed {
+			response.Diagnostics.AddAttributeError(path.Root("id"), "Invalid resource deferral",
+				fmt.Sprintf("The resource with id=%q is marked \"should be deferred\" via defer_on_refresh, but the client does not support deferrals.", resource.GetId()))
+			return
+		}
+		response.State.RemoveResource(ctx)
+		response.Diagnostics.Append(response.Identity.Set(ctx, resource.Identity(r.IdentitySchemaVersion))...)
+		response.Deferred = providerConfigUnknown()
+		return
+	}
+
 	if r.forcedFailure(r.FailOnRead, "read", resource.GetId()) {
 		response.Diagnostics.Append(diag.NewErrorDiagnostic("failed to read resource", "forced failure"))
 		return
@@ -349,6 +375,14 @@ func (r Resource) Update(ctx context.Context, request resource.UpdateRequest, re
 // never appear as managed resources.
 func (r Resource) forcedFailure(list []string, op string, id string) bool {
 	return forcedFailure(list, r.FailOnceDir, op, id)
+}
+
+// providerConfigUnknown is the deferral Read and ImportState answer with: the
+// reason a provider configured with unknown values gives every call. A
+// function because Read names its decoded object `resource`, which hides the
+// package there.
+func providerConfigUnknown() *resource.Deferred {
+	return &resource.Deferred{Reason: resource.DeferredReasonProviderConfigUnknown}
 }
 
 // processNonce identifies THIS plugin process. A restarted plugin — a new
@@ -597,6 +631,20 @@ func (r Resource) ImportState(ctx context.Context, request resource.ImportStateR
 	}
 
 	value := id.ValueString()
+
+	// The deferral a provider gives an import it cannot make yet. The stub
+	// state the passthrough wrote stays beside it, a plausible object that
+	// was never imported: nothing is stamped, because nothing was adopted.
+	if deferralFires(r.DeferOnImport, r.DeferUntilReloadDir, "import", value) {
+		if !request.ClientCapabilities.DeferralAllowed {
+			response.Diagnostics.AddAttributeError(path.Root("id"), "Invalid resource deferral",
+				fmt.Sprintf("The resource with id=%q is marked \"should be deferred\" via defer_on_import, but the client does not support deferrals.", value))
+			return
+		}
+		response.Deferred = providerConfigUnknown()
+		return
+	}
+
 	imported := data.Resource{Values: map[string]data.Value{"id": {String: &value}}}
 	response.Diagnostics.Append(response.Identity.Set(ctx, imported.Identity(r.IdentitySchemaVersion))...)
 	// An import brings an object under management, so it mints the private
