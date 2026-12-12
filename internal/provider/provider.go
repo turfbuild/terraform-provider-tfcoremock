@@ -5,11 +5,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -168,6 +170,12 @@ type providerData struct {
 	// with an open the provider will not make yet.
 	DeferOnOpen types.List `tfsdk:"defer_on_open"`
 
+	// IdentityToken is a credential the provider does nothing with but
+	// record: each Configure that receives a known one writes it beside the
+	// resource directory, so a test can read what a client configured the
+	// provider with, and from which process.
+	IdentityToken types.String `tfsdk:"identity_token"`
+
 	// DeferOnAction lists action config `string` values whose plan is
 	// deferred: the action analog of defer_changes, for exercising what a
 	// client does with an invocation the provider cannot plan yet.
@@ -299,6 +307,16 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 		// client treats every *.json file directly inside it as a managed
 		// resource, and a lifecycle record is not one.
 		m.ephemeralAuditDirectory = filepath.Join(resourceDirectory, "ephemeral")
+
+		// The same placement rule for the configure audit. Under
+		// use_only_state there is nowhere to record, and the token is taken
+		// and dropped.
+		if !data.IdentityToken.IsNull() && !data.IdentityToken.IsUnknown() {
+			if err := recordConfigure(filepath.Join(resourceDirectory, "configure"), data.IdentityToken.ValueString()); err != nil {
+				response.Diagnostics.AddError("Could not record the configure", err.Error())
+				return
+			}
+		}
 	}
 
 	if data.FailOnce.ValueBool() {
@@ -403,6 +421,45 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 				)
 			}
 		}
+	}
+}
+
+// configureRecord is one Configure that received an identity_token.
+type configureRecord struct {
+	IdentityToken string `json:"identity_token"`
+	// Pid is the provider process that was configured, so a reader can tell
+	// two configures of one process from one configure each of two.
+	Pid int `json:"pid"`
+	// At is the provider's clock at the configure, in nanoseconds since the
+	// epoch. It orders the records of one directory.
+	At int64 `json:"at"`
+}
+
+// recordConfigure writes one configure's record into dir, in a file of its
+// own: the name carries the process and the clock, so concurrent processes
+// over one resource directory never write the same file.
+func recordConfigure(dir, token string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	rec := configureRecord{IdentityToken: token, Pid: os.Getpid(), At: time.Now().UnixNano()}
+	for {
+		// A clock coarser than a nanosecond can hand two configures of one
+		// process the same reading; the later one takes the next.
+		f, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%d-%d.json", rec.At, rec.Pid)),
+			os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if os.IsExist(err) {
+			rec.At++
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		werr := json.NewEncoder(f).Encode(rec)
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		return werr
 	}
 }
 
@@ -864,6 +921,12 @@ func (m *tfcoremockProvider) Schema(ctx context.Context, request provider.Schema
 				Optional:            true,
 				Description:         "If set, any ephemeral resource with an ID in this list has its open deferred with reason PROVIDER_CONFIG_UNKNOWN and nothing opened, when the client allows deferrals, and fails to open when it does not.",
 				MarkdownDescription: "If set, any ephemeral resource with an ID in this list has its open deferred with reason `PROVIDER_CONFIG_UNKNOWN` and nothing opened, when the client allows deferrals, and fails to open when it does not.",
+			},
+			"identity_token": provider_schema.StringAttribute{
+				Optional:            true,
+				Sensitive:           true,
+				Description:         "A credential the provider only records. Each configure that receives a known value writes it, with the provider's process id, to a file under the configure directory beside the resource directory. Not recorded with use_only_state.",
+				MarkdownDescription: "A credential the provider only records. Each configure that receives a known value writes it, with the provider's process id, to a file under the `configure` directory beside the resource directory. Not recorded with `use_only_state`.",
 			},
 			"defer_changes": provider_schema.ListAttribute{
 				ElementType:         types.StringType,
