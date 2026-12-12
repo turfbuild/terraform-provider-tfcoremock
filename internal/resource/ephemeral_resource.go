@@ -66,6 +66,11 @@ type EphemeralResource struct {
 	// succeeds and is then followed by a failing one in the same walk, which is
 	// how "the first object is still closed when the walk errors" gets proven.
 	FailOnOpen []string
+
+	// DeferOnOpen lists ids whose Open answers a deferral and no object: the
+	// answer a provider gives an open it cannot make yet. Nothing is opened,
+	// so nothing is recorded and there is nothing to close.
+	DeferOnOpen []string
 }
 
 // EphemeralAuditEvent is one recorded lifecycle call.
@@ -159,6 +164,20 @@ func (e EphemeralResource) Open(ctx context.Context, request ephemeral.OpenReque
 		response.Diagnostics.AddError(
 			"ephemeral resource open failed",
 			fmt.Sprintf("the ephemeral resource with id %q is configured to fail via fail_on_open", id))
+		return
+	}
+
+	// Before the record too: a deferred open produced no object either. The
+	// capability is checked here because the framework checks it only at
+	// Configure.
+	if slices.Contains(e.DeferOnOpen, id) {
+		if !request.ClientCapabilities.DeferralAllowed {
+			response.Diagnostics.AddError(
+				"Invalid ephemeral resource deferral",
+				fmt.Sprintf("The ephemeral resource with id=%q is marked \"should be deferred\" via defer_on_open, but the client does not support deferrals.", id))
+			return
+		}
+		response.Deferred = &ephemeral.Deferred{Reason: ephemeral.DeferredReasonProviderConfigUnknown}
 		return
 	}
 

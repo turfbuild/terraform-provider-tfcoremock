@@ -12,6 +12,8 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 // fakePrivate stands in for the framework's private-state type, which lives in
@@ -81,6 +83,51 @@ func TestEphemeralSchemaMarksOnlySensitiveValueSensitive(t *testing.T) {
 		if attr.IsSensitive() != wantSensitive {
 			t.Errorf("%s sensitive = %v, want %v", name, attr.IsSensitive(), wantSensitive)
 		}
+	}
+}
+
+// TestEphemeralOpenDefers proves defer_on_open reaches Open: the answer is a
+// PROVIDER_CONFIG_UNKNOWN deferral with nothing opened, so nothing recorded,
+// when the client allows deferrals, and "Invalid ephemeral resource deferral"
+// when it does not.
+func TestEphemeralOpenDefers(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	res := EphemeralResource{Name: "tfcoremock_ephemeral_secret", AuditDirectory: dir, DeferOnOpen: []string{"later"}}
+	var sch ephemeral.SchemaResponse
+	res.Schema(ctx, ephemeral.SchemaRequest{}, &sch)
+	typ := sch.Schema.Type().TerraformType(ctx).(tftypes.Object)
+	attrs := map[string]tftypes.Value{}
+	for name, at := range typ.AttributeTypes {
+		attrs[name] = tftypes.NewValue(at, nil)
+	}
+	attrs["id"] = tftypes.NewValue(tftypes.String, "later")
+	config := tfsdk.Config{Schema: sch.Schema, Raw: tftypes.NewValue(typ, attrs)}
+
+	for _, allowed := range []bool{true, false} {
+		req := ephemeral.OpenRequest{Config: config}
+		req.ClientCapabilities.DeferralAllowed = allowed
+		var resp ephemeral.OpenResponse
+		res.Open(ctx, req, &resp)
+
+		if !allowed {
+			if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != "Invalid ephemeral resource deferral" {
+				t.Errorf("deferral not allowed: diagnostics %v; want Invalid ephemeral resource deferral", resp.Diagnostics)
+			}
+			if resp.Deferred != nil {
+				t.Errorf("deferral not allowed: deferred %v; want none", resp.Deferred)
+			}
+			continue
+		}
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("deferral allowed: %v", resp.Diagnostics)
+		}
+		if resp.Deferred == nil || resp.Deferred.Reason != ephemeral.DeferredReasonProviderConfigUnknown {
+			t.Errorf("deferral allowed: deferred %v; want PROVIDER_CONFIG_UNKNOWN", resp.Deferred)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "later.json")); !os.IsNotExist(err) {
+		t.Errorf("a deferred open left a lifecycle record (stat: %v); nothing was opened", err)
 	}
 }
 

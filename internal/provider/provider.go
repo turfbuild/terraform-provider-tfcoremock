@@ -113,6 +113,7 @@ type tfcoremockProvider struct {
 	deferAction  []string
 	deferRead    []string
 	failOnOpen   []string
+	deferOnOpen  []string
 	deferChanges []string
 	deferRefresh []string
 	deferImport  []string
@@ -161,6 +162,11 @@ type providerData struct {
 	FailOnInvoke types.List `tfsdk:"fail_on_invoke"`
 	WarnOnInvoke types.List `tfsdk:"warn_on_invoke"`
 	FailOnOpen   types.List `tfsdk:"fail_on_open"`
+
+	// DeferOnOpen lists ephemeral resource ids whose open is deferred: the
+	// ephemeral analog of defer_on_read, for exercising what a client does
+	// with an open the provider will not make yet.
+	DeferOnOpen types.List `tfsdk:"defer_on_open"`
 
 	// DeferOnAction lists action config `string` values whose plan is
 	// deferred: the action analog of defer_changes, for exercising what a
@@ -338,6 +344,7 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	deferAction, deferActionDiags := parseStringList(ctx, data.DeferOnAction, "defer_on_action")
 	deferRead, deferReadDiags := parseStringList(ctx, data.DeferOnRead, "defer_on_read")
 	failOnOpen, failOnOpenDiags := parseStringList(ctx, data.FailOnOpen, "fail_on_open")
+	deferOnOpen, deferOnOpenDiags := parseStringList(ctx, data.DeferOnOpen, "defer_on_open")
 	deferChanges, deferChangesDiags := parseStringList(ctx, data.DeferChanges, "defer_changes")
 	deferRefresh, deferRefreshDiags := parseStringList(ctx, data.DeferOnRefresh, "defer_on_refresh")
 	deferImport, deferImportDiags := parseStringList(ctx, data.DeferOnImport, "defer_on_import")
@@ -351,6 +358,7 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	response.Diagnostics.Append(deferActionDiags...)
 	response.Diagnostics.Append(deferReadDiags...)
 	response.Diagnostics.Append(failOnOpenDiags...)
+	response.Diagnostics.Append(deferOnOpenDiags...)
 	response.Diagnostics.Append(deferChangesDiags...)
 	response.Diagnostics.Append(deferRefreshDiags...)
 	response.Diagnostics.Append(deferImportDiags...)
@@ -364,6 +372,7 @@ func (m *tfcoremockProvider) Configure(ctx context.Context, request provider.Con
 	m.deferAction = deferAction
 	m.deferRead = deferRead
 	m.failOnOpen = failOnOpen
+	m.deferOnOpen = deferOnOpen
 	m.deferChanges = deferChanges
 	m.deferRefresh = deferRefresh
 	m.deferImport = deferImport
@@ -712,6 +721,7 @@ func (m *tfcoremockProvider) EphemeralResources(ctx context.Context) []func() ep
 				Name:           "tfcoremock_ephemeral_secret",
 				AuditDirectory: m.ephemeralAuditDirectory,
 				FailOnOpen:     m.failOnOpen,
+				DeferOnOpen:    m.deferOnOpen,
 			}
 		},
 	}
@@ -848,6 +858,12 @@ func (m *tfcoremockProvider) Schema(ctx context.Context, request provider.Schema
 				Optional:            true,
 				Description:         "If set, any ephemeral resources with an ID in this list will fail when opened.",
 				MarkdownDescription: "If set, any ephemeral resources with an ID in this list will fail when opened.",
+			},
+			"defer_on_open": provider_schema.ListAttribute{
+				ElementType:         types.StringType,
+				Optional:            true,
+				Description:         "If set, any ephemeral resource with an ID in this list has its open deferred with reason PROVIDER_CONFIG_UNKNOWN and nothing opened, when the client allows deferrals, and fails to open when it does not.",
+				MarkdownDescription: "If set, any ephemeral resource with an ID in this list has its open deferred with reason `PROVIDER_CONFIG_UNKNOWN` and nothing opened, when the client allows deferrals, and fails to open when it does not.",
 			},
 			"defer_changes": provider_schema.ListAttribute{
 				ElementType:         types.StringType,
